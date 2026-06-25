@@ -27,6 +27,7 @@ const AppContent = () => {
     const [products, setProducts] = useState([]);
     const [categories, setCategories] = useState([]);
     const [selectedCategory, setSelectedCategory] = useState('all');
+    const [animKey, setAnimKey] = useState(0);
     const [sortOrder, setSortOrder] = useState('asc');
     const [selectedProduct, setSelectedProduct] = useState(null);
     const [showCart, setShowCart] = useState(false);
@@ -58,6 +59,7 @@ const AppContent = () => {
                 const prods = await prodRes.json();
                 setCategories(cats);
                 setProducts(prods);
+                setAnimKey(prev => prev + 1);
             } catch (err) {
                 console.error('Ошибка загрузки:', err);
             } finally {
@@ -213,7 +215,7 @@ const AppContent = () => {
                 </Button>
             </Box>
 
-            <Box className="product-grid">
+            <Box className={`product-grid fade-in-grid`} key={animKey}>
                 {products.map(product => (
                     <ProductCard
                         key={product.id}

@@ -54,6 +54,7 @@ app.get('/api/categories', (req, res) => {
 app.get('/api/products', (req, res) => {
     const category = req.query.category || null;
     const sort = req.query.sort || 'asc';
+    const baseUrl = `${req.protocol}://${req.get('host')}`;
     let sql = 'SELECT * FROM products';
     const params = [];
     if (category) {
@@ -82,8 +83,8 @@ app.get('/api/products', (req, res) => {
                 sleeve: item.sleeve,
                 weight: item.weight,
                 available: item.available,
-                img: imgs.map(f => `http://localhost:3001/images/${f}`),
-                imgM: imgsM.map(f => `http://localhost:3001/images/${f}`)[0] || null,
+                img: imgs.map(f => `${baseUrl}/images/${f}`),
+                imgM: imgsM.map(f => `${baseUrl}/images/${f}`)[0] || null,
             };
         });
         res.json(products);
@@ -91,6 +92,7 @@ app.get('/api/products', (req, res) => {
 });
 
 app.get('/api/products/:id', (req, res) => {
+    const baseUrl = `${req.protocol}://${req.get('host')}`;
     db.get('SELECT * FROM products WHERE id = ?', [req.params.id], (err, item) => {
         if (err) return res.status(500).json({ error: err.message });
         if (!item) return res.status(404).json({ error: 'Товар не найден' });
@@ -112,8 +114,8 @@ app.get('/api/products/:id', (req, res) => {
             sleeve: item.sleeve,
             weight: item.weight,
             available: item.available,
-            img: imgs.map(f => `http://localhost:3001/images/${f}`),
-            imgM: imgsM.map(f => `http://localhost:3001/images/${f}`)[0] || null,
+            img: imgs.map(f => `${baseUrl}/images/${f}`),
+            imgM: imgsM.map(f => `${baseUrl}/images/${f}`)[0] || null,
         });
     });
 });
@@ -121,16 +123,18 @@ app.get('/api/products/:id', (req, res) => {
 // ---- API Пользователи ----
 app.post('/api/users/register', (req, res) => {
     const { telegramId, firstName, lastName, phone, email } = req.body;
+    // Всегда храним telegram_id как строку
+    const tid = String(telegramId || '');
 
-    db.get('SELECT * FROM users WHERE telegram_id = ?', [telegramId], (err, user) => {
+    db.get('SELECT * FROM users WHERE telegram_id = ?', [tid], (err, user) => {
         if (err) return res.status(500).json({ error: err.message });
 
         if (user) {
             db.run(
-                `UPDATE users SET 
-          first_name = ?, last_name = ?, phone = ?, email = ?, updated_at = CURRENT_TIMESTAMP 
+                `UPDATE users SET
+          first_name = ?, last_name = ?, phone = ?, email = ?, updated_at = CURRENT_TIMESTAMP
         WHERE telegram_id = ?`,
-                [firstName, lastName, phone, email, telegramId],
+                [firstName, lastName, phone, email, tid],
                 function(err) {
                     if (err) return res.status(500).json({ error: err.message });
                     res.json({ success: true, user: { ...user, first_name: firstName, last_name: lastName, phone, email } });
@@ -139,10 +143,10 @@ app.post('/api/users/register', (req, res) => {
         } else {
             db.run(
                 `INSERT INTO users (telegram_id, first_name, last_name, phone, email) VALUES (?, ?, ?, ?, ?)`,
-                [telegramId, firstName, lastName, phone, email],
+                [tid, firstName, lastName, phone, email],
                 function(err) {
                     if (err) return res.status(500).json({ error: err.message });
-                    res.json({ success: true, user: { id: this.lastID, telegram_id: telegramId, first_name: firstName, last_name: lastName, phone, email } });
+                    res.json({ success: true, user: { id: this.lastID, telegram_id: tid, first_name: firstName, last_name: lastName, phone, email } });
                 }
             );
         }
@@ -150,7 +154,8 @@ app.post('/api/users/register', (req, res) => {
 });
 
 app.get('/api/users/:telegramId', (req, res) => {
-    db.get('SELECT * FROM users WHERE telegram_id = ?', [req.params.telegramId], (err, user) => {
+    const tid = String(req.params.telegramId || '');
+    db.get('SELECT * FROM users WHERE telegram_id = ?', [tid], (err, user) => {
         if (err) return res.status(500).json({ error: err.message });
         if (!user) return res.status(404).json({ error: 'Пользователь не найден' });
         res.json(user);
@@ -159,9 +164,10 @@ app.get('/api/users/:telegramId', (req, res) => {
 
 // Ищем заказы по telegram_id (а не по email)
 app.get('/api/users/:telegramId/orders', (req, res) => {
+    const tid = String(req.params.telegramId || '');
     db.all(
         'SELECT * FROM orders WHERE telegram_id = ? ORDER BY id DESC',
-        [req.params.telegramId],
+        [tid],
         (err, orders) => {
             if (err) return res.status(500).json({ error: err.message });
             res.json(orders);
@@ -189,7 +195,7 @@ app.post('/api/send-code', async (req, res) => {
         middleName,
         items,
         total,
-        telegramId, // сохраняем telegram_id
+        telegramId: telegramId ? String(telegramId) : null, // сохраняем telegram_id как строку
         status: 'pending',
         createdAt: Date.now()
     };
@@ -274,7 +280,7 @@ app.post('/api/verify-code', async (req, res) => {
         orderStore[orderId].confirmationUrl = paymentResponse.data.confirmation.confirmation_url;
 
         db.run(
-            `INSERT INTO PaymentHistory (paymentId, uniqueIdentifier, amount, description, status) 
+            `INSERT INTO PaymentHistory (paymentId, uniqueIdentifier, amount, description, status)
        VALUES (?, ?, ?, ?, ?)`,
             [
                 paymentId,
@@ -287,6 +293,18 @@ app.post('/api/verify-code', async (req, res) => {
                 if (err) console.error('Ошибка сохранения платежа:', err);
             }
         );
+
+        // Сохраняем email в профиль пользователя
+        if (orderData.telegramId && orderData.email) {
+            db.run(
+                `UPDATE users SET email = ?, phone = ? WHERE telegram_id = ?`,
+                [String(orderData.email), String(orderData.phone || ''), String(orderData.telegramId)],
+                function(err) {
+                    if (err) console.error('Ошибка обновления email пользователя:', err);
+                    else if (this.changes > 0) console.log(`✅ Данные пользователя ${orderData.telegramId} обновлены: email=${orderData.email}, phone=${orderData.phone}`);
+                }
+            );
+        }
 
         res.json({
             success: true,
@@ -394,6 +412,73 @@ app.post('/api/webhook/yookassa', async (req, res) => {
     res.status(200).send('OK');
 });
 
+// ---- API Получение заказа по paymentId (из PaymentHistory) ----
+app.get('/api/order-by-payment/:paymentId', (req, res) => {
+    const { paymentId } = req.params;
+
+    db.get(
+        `SELECT o.*, ph.status as payment_status, ph.paymentId as payment_id
+         FROM orders o
+         INNER JOIN PaymentHistory ph ON ph.paymentId = ?
+         WHERE o.payment_id = ?
+         LIMIT 1`,
+        [paymentId, paymentId],
+        (err, order) => {
+            if (err) return res.status(500).json({ error: err.message });
+            if (!order) {
+                // If order not yet created, return payment info at least
+                db.get(
+                    'SELECT * FROM PaymentHistory WHERE paymentId = ?',
+                    [paymentId],
+                    (err, payment) => {
+                        if (err) return res.status(500).json({ error: err.message });
+                        if (!payment) return res.status(404).json({ error: 'Платёж не найден' });
+                        return res.json({ payment, order: null, status: payment.status });
+                    }
+                );
+            } else {
+                res.json(order);
+            }
+        }
+    );
+});
+
+// ---- API Получение заказов пользователя по telegram_id ----
+app.get('/api/orders/by-telegram/:telegramId', (req, res) => {
+    const tid = String(req.params.telegramId || '');
+
+    db.all(
+        `SELECT o.*, ph.status as payment_status
+         FROM orders o
+         LEFT JOIN PaymentHistory ph ON ph.paymentId = o.payment_id
+         WHERE o.telegram_id = ?
+         ORDER BY o.id DESC`,
+        [tid],
+        (err, orders) => {
+            if (err) return res.status(500).json({ error: err.message });
+            res.json(orders);
+        }
+    );
+});
+
+// ---- API Получение одного заказа по ID (database id) с payment_status ----
+app.get('/api/orders/:orderId', (req, res) => {
+    const { orderId } = req.params;
+
+    db.get(
+        `SELECT o.*, ph.status as payment_status
+         FROM orders o
+         LEFT JOIN PaymentHistory ph ON ph.paymentId = o.payment_id
+         WHERE o.id = ?`,
+        [orderId],
+        (err, order) => {
+            if (err) return res.status(500).json({ error: err.message });
+            if (!order) return res.status(404).json({ error: 'Заказ не найден' });
+            res.json(order);
+        }
+    );
+});
+
 // ---- API Получение статуса платежа (без изменений) ----
 app.get('/api/payment-status/:paymentId', (req, res) => {
     const { paymentId } = req.params;
@@ -409,14 +494,122 @@ app.get('/api/payment-status/:paymentId', (req, res) => {
     );
 });
 
-// ---- API Получение статуса по orderId (без изменений) ----
+// ---- API Проверка статуса платежа напрямую через ЮKassa по paymentId (с сохранением заказа) ----
+app.get('/api/check-payment-by-id/:paymentId', async (req, res) => {
+    const { paymentId } = req.params;
+    try {
+        const response = await axios.get(
+            `https://api.yookassa.ru/v3/payments/${paymentId}`,
+            {
+                auth: {
+                    username: process.env.SHOP_ID,
+                    password: process.env.SECRET_KEY
+                },
+                headers: { 'Content-Type': 'application/json' }
+            }
+        );
+        const yooStatus = response.data.status;
+        console.log(`📊 check-payment-by-id: ${paymentId} => ${yooStatus}`);
+
+        if (yooStatus === 'succeeded') {
+            // Обновляем PaymentHistory
+            await dbRunAsync(`UPDATE PaymentHistory SET status = 'succeeded' WHERE paymentId = ?`, [paymentId]);
+            console.log('✅ PaymentHistory обновлён');
+
+            // Ищем заказ в orderStore по paymentId
+            let foundOrderId = null;
+            let orderData = null;
+            for (const [oid, data] of Object.entries(orderStore)) {
+                if (data.paymentId === paymentId) {
+                    foundOrderId = oid;
+                    orderData = data;
+                    break;
+                }
+            }
+
+            if (orderData) {
+                console.log(`📦 Найден заказ ${foundOrderId} в памяти, сохраняем в БД...`);
+                const { email, name, phone, address, deliveryType, deliveryOption, middleName, items, total, telegramId } = orderData;
+                const firstName = name ? name.split(' ')[0] || '' : '';
+                const lastName = name ? name.split(' ').slice(1).join(' ') || '' : '';
+                const middle = middleName || '';
+                const itemsArray = Array.isArray(items) ? items : [];
+
+                try {
+                    const result = await dbRunAsync(
+                        `INSERT INTO orders
+                        (user_email, items, items_json, total_price, delivery_type, delivery_option, address, phone,
+                         first_name, last_name, middle_name, status, payment_id, description, telegram_id)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                        [
+                            String(email || ''),
+                            JSON.stringify(itemsArray),
+                            JSON.stringify(itemsArray),
+                            Number(total) || 0,
+                            String(deliveryType || 'Доставка'),
+                            String(deliveryOption || 'Стандартная'),
+                            String(address || ''),
+                            String(phone || ''),
+                            String(firstName),
+                            String(lastName),
+                            String(middle),
+                            'paid',
+                            String(paymentId),
+                            `Заказ #${foundOrderId.slice(0, 8)}`,
+                            telegramId ? String(telegramId) : null
+                        ]
+                    );
+                    console.log(`✅ Заказ №${result.lastID} создан через check-payment-by-id!`);
+
+                    // Обновляем данные пользователя
+                    if (telegramId && email) {
+                        try {
+                            await dbRunAsync(
+                                `UPDATE users SET email = ?, phone = ? WHERE telegram_id = ?`,
+                                [String(email), String(phone || ''), String(telegramId)]
+                            );
+                            console.log(`✅ Данные пользователя ${telegramId} обновлены`);
+                        } catch (e) {
+                            console.error('Ошибка обновления пользователя:', e);
+                        }
+                    }
+
+                    delete orderStore[foundOrderId];
+                } catch (dbErr) {
+                    console.error('❌ Ошибка сохранения заказа:', dbErr);
+                }
+            } else {
+                // Проверяем, может заказ уже есть в БД
+                try {
+                    const existingOrder = await dbGetAsync(
+                        'SELECT * FROM orders WHERE payment_id = ?', [paymentId]
+                    );
+                    if (existingOrder) {
+                        console.log('✅ Заказ уже существует в БД');
+                    } else {
+                        console.log('⚠️ Заказ не найден в orderStore (возможно истекло время хранения)');
+                    }
+                } catch (e) {
+                    console.error('Ошибка проверки заказа:', e);
+                }
+            }
+        } else if (yooStatus === 'canceled') {
+            await dbRunAsync(`UPDATE PaymentHistory SET status = 'canceled' WHERE paymentId = ?`, [paymentId]);
+        }
+
+        res.json({ status: yooStatus });
+    } catch (err) {
+        console.error('❌ Ошибка проверки платежа:', err.response?.data || err.message);
+        res.status(500).json({ error: 'Ошибка проверки платежа' });
+    }
+});
+
+// ---- API Получение статуса по orderId ----
 app.get('/api/order-status/:orderId', (req, res) => {
     const { orderId } = req.params;
     const orderData = orderStore[orderId];
-    if (!orderData) {
-        return res.status(404).json({ error: 'Заказ не найден' });
-    }
 
+    // Сначала проверяем в БД (на случай если вебхук уже обработал заказ)
     db.get(
         'SELECT * FROM orders WHERE description = ?',
         [`Заказ #${orderId.slice(0, 8)}`],
@@ -425,10 +618,30 @@ app.get('/api/order-status/:orderId', (req, res) => {
             if (order) {
                 return res.json({ status: 'succeeded', order });
             }
-            if (orderData.paymentId) {
+
+            // Если заказ ещё в памяти - проверяем PaymentHistory
+            if (orderData) {
+                if (orderData.paymentId) {
+                    db.get(
+                        'SELECT status FROM PaymentHistory WHERE paymentId = ?',
+                        [orderData.paymentId],
+                        (err, payment) => {
+                            if (err) return res.status(500).json({ error: err.message });
+                            if (payment) {
+                                return res.json({ status: payment.status });
+                            }
+                            res.json({ status: 'pending' });
+                        }
+                    );
+                } else {
+                    res.json({ status: 'pending' });
+                }
+            } else {
+                // Заказ не в памяти (уже обработан вебхуком и удалён)
+                // Проверяем PaymentHistory по всем платежам
                 db.get(
-                    'SELECT status FROM PaymentHistory WHERE paymentId = ?',
-                    [orderData.paymentId],
+                    'SELECT status FROM PaymentHistory WHERE description = ? ORDER BY id DESC LIMIT 1',
+                    [`Заказ #${orderId.slice(0, 8)}`],
                     (err, payment) => {
                         if (err) return res.status(500).json({ error: err.message });
                         if (payment) {
@@ -437,11 +650,185 @@ app.get('/api/order-status/:orderId', (req, res) => {
                         res.json({ status: 'pending' });
                     }
                 );
-            } else {
-                res.json({ status: 'pending' });
             }
         }
     );
+});
+
+// ---- API Проверка статуса платежа напрямую через ЮKassa (с обработкой) ----
+// Вспомогательная функция для db.run с Promise
+function dbRunAsync(sql, params) {
+    return new Promise((resolve, reject) => {
+        db.run(sql, params, function(err) {
+            if (err) reject(err);
+            else resolve(this);
+        });
+    });
+}
+
+function dbGetAsync(sql, params) {
+    return new Promise((resolve, reject) => {
+        db.get(sql, params, (err, row) => {
+            if (err) reject(err);
+            else resolve(row);
+        });
+    });
+}
+
+app.get('/api/check-payment-yookassa/:orderId', async (req, res) => {
+    const { orderId } = req.params;
+    const orderData = orderStore[orderId];
+    console.log(`🔍 Прямая проверка платежа для заказа ${orderId}`);
+
+    // Если заказ уже удалён из памяти - проверяем в БД
+    if (!orderData || !orderData.paymentId) {
+        try {
+            const dbOrder = await dbGetAsync(
+                'SELECT * FROM orders WHERE description = ?',
+                [`Заказ #${orderId.slice(0, 8)}`]
+            );
+            if (dbOrder) {
+                console.log('✅ Заказ уже есть в БД');
+                return res.json({ status: 'succeeded', order: dbOrder });
+            }
+        } catch (e) {
+            console.error('Ошибка поиска заказа в БД:', e);
+        }
+        console.log('❌ Заказ не найден в памяти и в БД');
+        return res.status(404).json({ error: 'Заказ не найден или уже обработан' });
+    }
+
+    try {
+        console.log(`💰 Проверяем платёж ${orderData.paymentId} через ЮKassa...`);
+        const response = await axios.get(
+            `https://api.yookassa.ru/v3/payments/${orderData.paymentId}`,
+            {
+                auth: {
+                    username: process.env.SHOP_ID,
+                    password: process.env.SECRET_KEY
+                },
+                headers: { 'Content-Type': 'application/json' }
+            }
+        );
+
+        const yooStatus = response.data.status;
+        console.log(`📊 Статус платежа в ЮKassa: ${yooStatus}`);
+
+        if (yooStatus === 'succeeded') {
+            // Платёж успешен - сохраняем заказ в БД ДО отправки ответа
+            const { email, name, phone, address, deliveryType, deliveryOption, middleName, items, total, telegramId } = orderData;
+            const firstName = name ? name.split(' ')[0] || '' : '';
+            const lastName = name ? name.split(' ').slice(1).join(' ') || '' : '';
+            const middle = middleName || '';
+
+            // Проверяем, что items - массив
+            const itemsArray = Array.isArray(items) ? items : [];
+
+            try {
+                console.log('💾 Сохраняем заказ в БД...');
+                const result = await dbRunAsync(
+                    `INSERT INTO orders
+                    (user_email, items, items_json, total_price, delivery_type, delivery_option, address, phone,
+                     first_name, last_name, middle_name, status, payment_id, description, telegram_id)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                    [
+                        String(email || ''),
+                        JSON.stringify(itemsArray),
+                        JSON.stringify(itemsArray),
+                        Number(total) || 0,
+                        String(deliveryType || 'Доставка'),
+                        String(deliveryOption || 'Стандартная'),
+                        String(address || ''),
+                        String(phone || ''),
+                        String(firstName),
+                        String(lastName),
+                        String(middle),
+                        'paid',
+                        String(orderData.paymentId),
+                        `Заказ #${orderId.slice(0, 8)}`,
+                        telegramId ? String(telegramId) : null
+                    ]
+                );
+                
+                console.log(`✅ Заказ №${result.lastID} создан успешно!`);
+
+                // Обновляем PaymentHistory
+                await dbRunAsync(
+                    `UPDATE PaymentHistory SET status = 'succeeded' WHERE paymentId = ?`,
+                    [orderData.paymentId]
+                );
+                console.log('✅ PaymentHistory обновлён');
+
+                // Обновляем email пользователя
+                if (telegramId && email) {
+                    try {
+                        const updateResult = await dbRunAsync(
+                            `UPDATE users SET email = ?, phone = ? WHERE telegram_id = ?`,
+                            [String(email), String(phone || ''), String(telegramId)]
+                        );
+                        if (updateResult.changes > 0) {
+                            console.log(`✅ Данные пользователя ${telegramId} обновлены: email=${email}, phone=${phone}`);
+                        }
+                    } catch (e) {
+                        console.error('Ошибка обновления пользователя:', e);
+                    }
+                }
+
+                // Отправляем письмо (не блокируем ответ)
+                const itemsList = itemsArray.map(i =>
+                    `${i.title || '—'} — ${i.size || '—'} × ${i.qty || 1} шт. = ${((i.price || 0) * (i.qty || 1)).toLocaleString('ru-RU')} ₽`
+                ).join('\n');
+
+                const mailOptions = {
+                    from: process.env.SMTP_FROM,
+                    to: email,
+                    subject: `✅ Заказ #${orderId.slice(0,8)} успешно оплачен`,
+                    html: `
+                        <h2>Спасибо за покупку в SoftSeason!</h2>
+                        <p>Ваш заказ успешно оплачен.</p>
+                        <h3>Состав заказа:</h3>
+                        <pre style="background:#f4f4f4;padding:12px;border-radius:8px;">${itemsList}</pre>
+                        <p><strong>Итого: ${(total || 0).toLocaleString('ru-RU')} ₽</strong></p>
+                        <p>Адрес доставки: ${address || '—'}</p>
+                        <p>Дата: ${new Date().toLocaleDateString('ru-RU')}</p>
+                        <hr>
+                        <p>С уважением,<br>Команда SoftSeason</p>
+                    `
+                };
+                transporter.sendMail(mailOptions).catch(e => console.error('❌ Ошибка отправки письма:', e));
+
+                delete orderStore[orderId];
+                console.log('✅ Заказ обработан, память очищена');
+
+                return res.json({ status: 'succeeded', paymentId: orderData.paymentId });
+
+            } catch (dbErr) {
+                console.error('❌ Ошибка сохранения заказа в БД:', dbErr);
+                return res.status(500).json({
+                    status: 'error',
+                    error: 'Ошибка сохранения заказа: ' + dbErr.message
+                });
+            }
+        } else if (yooStatus === 'canceled') {
+            try {
+                await dbRunAsync(
+                    `UPDATE PaymentHistory SET status = 'canceled' WHERE paymentId = ?`,
+                    [orderData.paymentId]
+                );
+                console.log('❌ Платёж отменён');
+            } catch (e) {
+                console.error('Ошибка обновления PaymentHistory:', e);
+            }
+            return res.json({ status: 'canceled', paymentId: orderData.paymentId });
+        } else {
+            // pending или другой статус
+            console.log(`⏳ Статус платежа: ${yooStatus}`);
+            return res.json({ status: yooStatus, paymentId: orderData.paymentId });
+        }
+    } catch (err) {
+        console.error('❌ Ошибка проверки платежа в ЮKassa:', err.response?.data || err.message);
+        res.status(500).json({ error: 'Ошибка проверки платежа' });
+    }
 });
 
 // ---- API Проверка заказа по email (можно оставить) ----
@@ -481,20 +868,35 @@ app.post('/api/bot/webhook', async (req, res) => {
 
     if (update.message?.contact) {
         const contact = update.message.contact;
-        const telegramId = contact.user_id || update.message.from.id;
+        const telegramId = String(contact.user_id || update.message.from.id || '');
 
         if (telegramId) {
             try {
                 db.run(
                     `UPDATE users SET phone = ? WHERE telegram_id = ?`,
-                    [contact.phone_number, telegramId.toString()],
+                    [contact.phone_number, telegramId],
                     function(err) {
-                        if (err) console.error('Ошибка обновления телефона:', err);
-                        else console.log(`✅ Номер сохранён для пользователя ${telegramId}: ${contact.phone_number}`);
+                        if (err) {
+                            console.error('Ошибка обновления телефона:', err);
+                        } else if (this.changes > 0) {
+                            console.log(`✅ Номер ${contact.phone_number} сохранён для пользователя ${telegramId}`);
+                        } else {
+                            console.log(`⚠️ Пользователь ${telegramId} не найден в БД для сохранения номера`);
+                        }
                     }
                 );
+
+                // Отправляем подтверждение пользователю
+                const chatId = update.message.chat.id;
+                const maskedPhone = contact.phone_number.length > 4
+                    ? contact.phone_number.slice(0, contact.phone_number.length - 4).replace(/\d/g, '*') + contact.phone_number.slice(-4)
+                    : contact.phone_number;
+                await axios.post(`https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage`, {
+                    chat_id: chatId,
+                    text: `✅ Номер телефона ${maskedPhone} сохранён в вашем профиле!`
+                });
             } catch (e) {
-                console.error(e);
+                console.error('Ошибка обработки контакта:', e);
             }
         }
     }

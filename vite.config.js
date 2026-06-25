@@ -7,11 +7,16 @@ export default defineConfig({
   base: '/',
   build: {
     outDir: 'dist',
-    minify: 'terser',
+    minify: false,
     rollupOptions: {
       output: {
-        manualChunks: {
-          vendor: ['react', 'react-dom', '@mui/material', '@emotion/react', '@emotion/styled']
+        manualChunks(id) {
+          if (id.includes('node_modules/react/') ||
+              id.includes('node_modules/react-dom/') ||
+              id.includes('node_modules/@mui/') ||
+              id.includes('node_modules/@emotion/')) {
+            return 'vendor';
+          }
         }
       }
     }

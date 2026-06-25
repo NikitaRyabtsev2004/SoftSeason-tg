@@ -3,6 +3,13 @@ import { createContext, useContext, useState, useCallback, useEffect } from 'rea
 const CartContext = createContext(null);
 const CART_STORAGE_KEY = 'softseason_cart';
 
+const generateCartItemId = () => {
+    return `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+};
+
+// Фиксированные размеры (не из БД)
+export const SIZES = ['XXS', 'XS', 'S', 'M', 'L', 'XL', 'XXL'];
+
 export const CartProvider = ({ children }) => {
     const [items, setItems] = useState([]);
 
@@ -21,49 +28,61 @@ export const CartProvider = ({ children }) => {
         localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(items));
     }, [items]);
 
-    const addToCart = useCallback((product, selectedSize = null) => {
-        setItems(prev => {
-            const itemKey = `${product.id}-${selectedSize || 'default'}`;
-            const existing = prev.find(i => `${i.id}-${i.size || 'default'}` === itemKey);
-
-            if (existing) {
-                return prev.map(i =>
-                    `${i.id}-${i.size || 'default'}` === itemKey
-                        ? { ...i, qty: i.qty + 1 }
-                        : i
-                );
-            }
-
-            return [...prev, {
-                ...product,
+    const addToCart = useCallback((product, selectedSize = 'M', qty = 1) => {
+        for (let i = 0; i < qty; i++) {
+            const newItem = {
+                product: { ...product },
                 size: selectedSize,
+                price: product.price,
                 qty: 1,
-                key: itemKey
-            }];
-        });
+                cartItemId: generateCartItemId(),
+            };
+            setItems(prev => [...prev, newItem]);
+        }
     }, []);
 
-    const removeFromCart = useCallback((key) => {
-        setItems(prev => prev.filter(i => (i.key || `${i.id}-${i.size || 'default'}`) !== key));
+    const removeFromCart = useCallback((cartItemId) => {
+        setItems(prev => prev.filter(i => i.cartItemId !== cartItemId));
     }, []);
 
-    const updateQty = useCallback((key, qty) => {
+    const updateItemSize = useCallback((cartItemId, newSize) => {
+        setItems(prev => prev.map(i =>
+            i.cartItemId === cartItemId ? { ...i, size: newSize } : i
+        ));
+    }, []);
+
+    const updateQty = useCallback((cartItemId, qty) => {
         if (qty <= 0) {
-            removeFromCart(key);
-            return;
+            return removeFromCart(cartItemId);
         }
         setItems(prev => prev.map(i =>
-            (i.key || `${i.id}-${i.size || 'default'}`) === key ? { ...i, qty } : i
+            i.cartItemId === cartItemId ? { ...i, qty } : i
         ));
     }, [removeFromCart]);
 
+    const duplicateItem = useCallback((cartItemId) => {
+        setItems(prev => {
+            const item = prev.find(i => i.cartItemId === cartItemId);
+            if (!item) return prev;
+            const newItem = {
+                ...item,
+                cartItemId: generateCartItemId(),
+            };
+            return [...prev, newItem];
+        });
+    }, []);
+
     const clearCart = useCallback(() => setItems([]), []);
 
-    const total = items.reduce((sum, i) => sum + i.price * i.qty, 0);
-    const count = items.reduce((sum, i) => sum + i.qty, 0);
+    const total = items.reduce((sum, i) => sum + (i.price * (i.qty || 1)), 0);
+    const count = items.reduce((sum, i) => sum + (i.qty || 1), 0);
 
     return (
-        <CartContext.Provider value={{ items, addToCart, removeFromCart, updateQty, clearCart, total, count }}>
+        <CartContext.Provider value={{
+            items, addToCart, removeFromCart,
+            updateItemSize, updateQty, duplicateItem,
+            clearCart, total, count
+        }}>
             {children}
         </CartContext.Provider>
     );

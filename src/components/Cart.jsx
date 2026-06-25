@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { useCart } from '../context/CartContext';
+import { useCart, SIZES } from '../context/CartContext';
 import { useTelegram } from '../hooks/useTelegram';
 import Box from '@mui/material/Box';
 import Typography from '@mui/material/Typography';
@@ -9,26 +9,25 @@ import TextField from '@mui/material/TextField';
 import MenuItem from '@mui/material/MenuItem';
 import Modal from '@mui/material/Modal';
 import CircularProgress from '@mui/material/CircularProgress';
-import RemoveIcon from '@mui/icons-material/Remove';
-import AddIcon from '@mui/icons-material/Add';
 import DeleteOutlineOutlinedIcon from '@mui/icons-material/DeleteOutlineOutlined';
+import AddCircleOutlineOutlinedIcon from '@mui/icons-material/AddCircleOutlineOutlined';
 import ShoppingCartOutlinedIcon from '@mui/icons-material/ShoppingCartOutlined';
 import CloseIcon from '@mui/icons-material/Close';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
+import RemoveIcon from '@mui/icons-material/Remove';
+import AddIcon from '@mui/icons-material/Add';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001';
 
 const Cart = ({ onBack, onClose }) => {
-    const { items, removeFromCart, updateQty, total, clearCart } = useCart();
+    const { items, removeFromCart, updateItemSize, updateQty, duplicateItem, total, count, clearCart } = useCart();
     const { user, phoneNumber, setBackButton } = useTelegram();
 
     const [name, setName] = useState(user?.first_name + ' ' + (user?.last_name || ''));
     const [phone, setPhone] = useState(phoneNumber || '');
     const [email, setEmail] = useState('');
     const [address, setAddress] = useState('');
-    const [deliveryType, setDeliveryType] = useState('Доставка');
-    const [deliveryOption, setDeliveryOption] = useState('Стандартная');
-    const [middleName, setMiddleName] = useState('');
+    const [deliveryMethod, setDeliveryMethod] = useState('');
 
     const [code, setCode] = useState('');
     const [modalOpen, setModalOpen] = useState(false);
@@ -44,6 +43,24 @@ const Cart = ({ onBack, onClose }) => {
         return () => setBackButton(false, null);
     }, [setBackButton, onBack]);
 
+    // Загружаем данные пользователя из БД при монтировании
+    useEffect(() => {
+        const fetchUserData = async () => {
+            if (!user?.id) return;
+            try {
+                const res = await fetch(`${API_URL}/api/users/${user.id}`);
+                if (res.ok) {
+                    const data = await res.json();
+                    if (data.phone) setPhone(data.phone);
+                    if (data.email) setEmail(data.email);
+                }
+            } catch (err) {
+                console.error('Ошибка загрузки профиля:', err);
+            }
+        };
+        fetchUserData();
+    }, [user]);
+
     const registerUser = async () => {
         if (!user?.id) return;
         try {
@@ -51,7 +68,7 @@ const Cart = ({ onBack, onClose }) => {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                    telegramId: user.id,
+                    telegramId: String(user.id),
                     firstName: user.first_name,
                     lastName: user.last_name || '',
                     phone: phone,
@@ -81,18 +98,17 @@ const Cart = ({ onBack, onClose }) => {
                     name,
                     phone,
                     address,
-                    deliveryType,
-                    deliveryOption,
-                    middleName,
+                    deliveryType: deliveryMethod,
+                    deliveryOption: '',
                     items: items.map(item => ({
-                        id: item.id,
-                        title: item.title,
+                        id: item.product.id,
+                        title: item.product.title,
                         price: item.price,
-                        qty: item.qty,
-                        size: item.size
+                        size: item.size,
+                        qty: item.qty || 1,
                     })),
                     total,
-                    telegramId: user?.id
+                    telegramId: user?.id ? String(user.id) : null
                 }),
             });
 
@@ -131,7 +147,6 @@ const Cart = ({ onBack, onClose }) => {
                 setModalOpen(false);
                 setPaymentStatus('pending');
 
-                // Запуск проверки оплаты
                 if (data.paymentId) {
                     checkPaymentStatus(data.paymentId);
                 }
@@ -145,6 +160,7 @@ const Cart = ({ onBack, onClose }) => {
 
     const checkPaymentStatus = (paymentId) => {
         let attempts = 0;
+        let directChecked = false;
         const interval = setInterval(async () => {
             attempts++;
             try {
@@ -157,10 +173,38 @@ const Cart = ({ onBack, onClose }) => {
                     setShowSuccess(true);
                     clearCart();
                     setTimeout(() => onClose?.(), 4500);
+                    return;
                 } else if (data.status === 'canceled' || data.status === 'failed') {
                     clearInterval(interval);
                     setError('Платёж не прошёл');
                     setPaymentStatus('failed');
+                    return;
+                }
+
+                // Если после 10 попыток (30 сек) всё ещё pending - проверяем напрямую через ЮKassa
+                if (attempts > 10 && !directChecked) {
+                    directChecked = true;
+                    try {
+                        const yooRes = await fetch(`${API_URL}/api/check-payment-by-id/${paymentId}`);
+                        if (yooRes.ok) {
+                            const yooData = await yooRes.json();
+                            if (yooData.status === 'succeeded') {
+                                clearInterval(interval);
+                                setPaymentStatus('succeeded');
+                                setShowSuccess(true);
+                                clearCart();
+                                setTimeout(() => onClose?.(), 4500);
+                                return;
+                            } else if (yooData.status === 'canceled') {
+                                clearInterval(interval);
+                                setError('Платёж не прошёл');
+                                setPaymentStatus('failed');
+                                return;
+                            }
+                        }
+                    } catch (e) {
+                        console.error('Ошибка прямой проверки ЮKassa:', e);
+                    }
                 }
             } catch (e) {
                 console.error('Ошибка проверки платежа:', e);
@@ -189,64 +233,85 @@ const Cart = ({ onBack, onClose }) => {
         <Box className="fade-in">
             <Typography variant="h5" fontWeight={700} gutterBottom>Корзина</Typography>
 
-            {items.map(item => {
-                const itemKey = item.key || `${item.id}-${item.size || 'default'}`;
-                return (
-                    <Box key={itemKey} className="cart-item">
-                        <Box
-                            component="img"
-                            src={item.img?.[0]}
-                            alt={item.title}
-                            className="cart-item-img"
-                        />
-                        <Box className="cart-item-info">
-                            <Typography className="cart-item-title">
-                                {item.title} {item.size && <span style={{ fontSize: '0.85em', color: '#666' }}>— {item.size}</span>}
-                            </Typography>
-                            <Typography className="cart-item-price">
-                                {(item.price * item.qty).toLocaleString('ru-RU')} ₽
-                            </Typography>
-                            <Box className="cart-item-controls">
+            {items.map(item => (
+                <Box key={item.cartItemId} className="cart-item">
+                    <Box
+                        component="img"
+                        src={item.product.img?.[0]}
+                        alt={item.product.title}
+                        className="cart-item-img"
+                    />
+                    <Box className="cart-item-info">
+                        <Typography className="cart-item-title">
+                            {item.product.title}
+                        </Typography>
+                        <Box className="cart-item-controls">
+                            {/* Размер (фиксированные: XXS-XXL) */}
+                            <TextField
+                                select
+                                size="small"
+                                value={item.size || 'M'}
+                                onChange={(e) => updateItemSize(item.cartItemId, e.target.value)}
+                                sx={{ minWidth: 80 }}
+                            >
+                                {SIZES.map(s => (
+                                    <MenuItem key={s} value={s}>{s}</MenuItem>
+                                ))}
+                            </TextField>
+
+                            {/* Количество */}
+                            <Box className="cart-qty-control">
                                 <IconButton
-                                    onClick={() => updateQty(itemKey, item.qty - 1)}
                                     size="small"
-                                    sx={{
-                                        width: 28, height: 28,
-                                        bgcolor: 'var(--tg-btn)',
-                                        color: 'var(--tg-btn-text)',
-                                        '&:hover': { bgcolor: 'var(--tg-btn)' }
-                                    }}
+                                    onClick={() => updateQty(item.cartItemId, (item.qty || 1) - 1)}
                                 >
                                     <RemoveIcon fontSize="small" />
                                 </IconButton>
-                                <Typography className="cart-item-qty">{item.qty}</Typography>
+                                <Typography className="cart-item-qty">
+                                    {item.qty || 1}
+                                </Typography>
                                 <IconButton
-                                    onClick={() => updateQty(itemKey, item.qty + 1)}
                                     size="small"
-                                    sx={{
-                                        width: 28, height: 28,
-                                        bgcolor: 'var(--tg-btn)',
-                                        color: 'var(--tg-btn-text)',
-                                        '&:hover': { bgcolor: 'var(--tg-btn)' }
-                                    }}
+                                    onClick={() => updateQty(item.cartItemId, (item.qty || 1) + 1)}
                                 >
                                     <AddIcon fontSize="small" />
                                 </IconButton>
-                                <IconButton
-                                    onClick={() => removeFromCart(itemKey)}
-                                    size="small"
-                                    className="cart-item-delete"
-                                    color="error"
-                                >
-                                    <DeleteOutlineOutlinedIcon fontSize="small" />
-                                </IconButton>
                             </Box>
+
+                            <Typography className="cart-item-price">
+                                {(item.price * (item.qty || 1)).toLocaleString('ru-RU')} ₽
+                            </Typography>
+                        </Box>
+                        <Box className="cart-item-actions">
+                            <Button
+                                size="small"
+                                startIcon={<AddCircleOutlineOutlinedIcon />}
+                                onClick={() => duplicateItem(item.cartItemId)}
+                                sx={{
+                                    textTransform: 'none',
+                                    fontSize: '12px',
+                                    color: 'var(--tg-btn)',
+                                }}
+                            >
+                                Добавить ещё
+                            </Button>
+                            <IconButton
+                                onClick={() => removeFromCart(item.cartItemId)}
+                                size="small"
+                                color="error"
+                            >
+                                <DeleteOutlineOutlinedIcon fontSize="small" />
+                            </IconButton>
                         </Box>
                     </Box>
-                );
-            })}
+                </Box>
+            ))}
 
             <Box className="cart-total-box">
+                <Box className="cart-total-row">
+                    <Typography className="cart-total-label">Товаров:</Typography>
+                    <Typography className="cart-total-value">{count} шт.</Typography>
+                </Box>
                 <Box className="cart-total-row">
                     <Typography className="cart-total-label">Итого:</Typography>
                     <Typography className="cart-total-value">
@@ -275,17 +340,6 @@ const Cart = ({ onBack, onClose }) => {
                                 variant="outlined"
                                 size="small"
                                 required
-                            />
-                        </Box>
-
-                        <Box className="cart-form-field">
-                            <TextField
-                                fullWidth
-                                label="Отчество"
-                                value={middleName}
-                                onChange={(e) => setMiddleName(e.target.value)}
-                                variant="outlined"
-                                size="small"
                             />
                         </Box>
 
@@ -332,33 +386,21 @@ const Cart = ({ onBack, onClose }) => {
                             />
                         </Box>
 
-                        <Box className="cart-form-field" sx={{ display: 'flex', gap: 2 }}>
+                        <Box className="cart-form-field">
                             <TextField
                                 select
                                 fullWidth
-                                label="Тип доставки"
-                                value={deliveryType}
-                                onChange={(e) => setDeliveryType(e.target.value)}
+                                label="Способ доставки"
+                                value={deliveryMethod}
+                                onChange={(e) => setDeliveryMethod(e.target.value)}
                                 variant="outlined"
                                 size="small"
                             >
-                                <MenuItem value="Доставка">Доставка</MenuItem>
-                                <MenuItem value="Самовывоз">Самовывоз</MenuItem>
-                                <MenuItem value="Почта">Почта</MenuItem>
-                            </TextField>
-
-                            <TextField
-                                select
-                                fullWidth
-                                label="Вариант доставки"
-                                value={deliveryOption}
-                                onChange={(e) => setDeliveryOption(e.target.value)}
-                                variant="outlined"
-                                size="small"
-                            >
-                                <MenuItem value="Стандартная">Стандартная</MenuItem>
-                                <MenuItem value="Экспресс">Экспресс</MenuItem>
-                                <MenuItem value="Эконом">Эконом</MenuItem>
+                                <MenuItem value="">Способ доставки</MenuItem>
+                                <MenuItem value="Почта России">Почта России</MenuItem>
+                                <MenuItem value="CDEK">CDEK</MenuItem>
+                                <MenuItem value="Boxberry">Boxberry</MenuItem>
+                                <MenuItem value="Яндекс Доставка">Яндекс Доставка</MenuItem>
                             </TextField>
                         </Box>
                     </Box>

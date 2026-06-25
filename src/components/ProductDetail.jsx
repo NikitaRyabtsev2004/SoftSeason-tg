@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import ImageSlider from './ImageSlider';
-import { useCart } from '../context/CartContext';
+import { useCart, SIZES } from '../context/CartContext';
 import { useTelegram } from '../hooks/useTelegram';
 import Box from '@mui/material/Box';
 import Typography from '@mui/material/Typography';
@@ -8,19 +8,18 @@ import Button from '@mui/material/Button';
 import FormControl from '@mui/material/FormControl';
 import Select from '@mui/material/Select';
 import MenuItem from '@mui/material/MenuItem';
+import IconButton from '@mui/material/IconButton';
+import AddIcon from '@mui/icons-material/Add';
+import RemoveIcon from '@mui/icons-material/Remove';
 import CheckIcon from '@mui/icons-material/Check';
 import CloseIcon from '@mui/icons-material/Close';
 
-const sizes = ['XXS', 'XS', 'S', 'M', 'L', 'XL', 'XXL'];
-
 const ProductDetail = ({ product, onBack }) => {
-    const { addToCart, removeFromCart, items } = useCart();
+    const { addToCart, items } = useCart();
     const { hapticFeedback, setBackButton } = useTelegram();
-    const [selectedSize, setSelectedSize] = useState(sizes[3]); // M по умолчанию
+    const [selectedSize, setSelectedSize] = useState(SIZES[3]); // M по умолчанию
+    const [quantity, setQuantity] = useState(1);
     const [added, setAdded] = useState(false);
-
-    const itemKey = `${product.id}-${selectedSize}`;
-    const inCart = items.some(i => (i.key || `${i.id}-${i.size || 'default'}`) === itemKey);
 
     useEffect(() => {
         setBackButton(true, onBack);
@@ -29,14 +28,10 @@ const ProductDetail = ({ product, onBack }) => {
 
     const handleAdd = () => {
         hapticFeedback('medium');
-        addToCart(product, selectedSize);
+        addToCart(product, selectedSize, quantity);
         setAdded(true);
+        setQuantity(1);
         setTimeout(() => setAdded(false), 1500);
-    };
-
-    const handleRemove = () => {
-        hapticFeedback('medium');
-        removeFromCart(itemKey);
     };
 
     const mainImages = product.img || [];
@@ -70,11 +65,31 @@ const ProductDetail = ({ product, onBack }) => {
                             value={selectedSize}
                             onChange={(e) => setSelectedSize(e.target.value)}
                         >
-                            {sizes.map(s => (
+                            {SIZES.map(s => (
                                 <MenuItem key={s} value={s}>{s}</MenuItem>
                             ))}
                         </Select>
                     </FormControl>
+                </Box>
+
+                <Box className="detail-section">
+                    <Typography className="detail-section-title">Количество</Typography>
+                    <Box className="qty-control">
+                        <IconButton
+                            size="small"
+                            onClick={() => setQuantity(q => Math.max(1, q - 1))}
+                            disabled={quantity <= 1}
+                        >
+                            <RemoveIcon />
+                        </IconButton>
+                        <Typography className="qty-value">{quantity}</Typography>
+                        <IconButton
+                            size="small"
+                            onClick={() => setQuantity(q => q + 1)}
+                        >
+                            <AddIcon />
+                        </IconButton>
+                    </Box>
                 </Box>
 
                 <Box className="detail-section">
@@ -104,29 +119,19 @@ const ProductDetail = ({ product, onBack }) => {
                     </Box>
                 )}
 
-                {inCart ? (
-                    <Button
-                        onClick={handleRemove}
-                        variant="contained"
-                        fullWidth
-                        size="large"
-                        color="error"
-                        startIcon={<CloseIcon />}
-                    >
-                        Убрать из корзины
-                    </Button>
-                ) : (
-                    <Button
-                        onClick={handleAdd}
-                        variant="contained"
-                        fullWidth
-                        size="large"
-                        className={`detail-add-btn ${added ? 'added' : ''}`}
-                        startIcon={added ? <CheckIcon /> : null}
-                    >
-                        {added ? 'Добавлено' : 'В корзину'}
-                    </Button>
-                )}
+                <Button
+                    onClick={handleAdd}
+                    variant="contained"
+                    fullWidth
+                    size="large"
+                    className={`detail-add-btn ${added ? 'added' : ''}`}
+                    startIcon={added ? <CheckIcon /> : null}
+                >
+                    {added
+                        ? `Добавлено ${quantity} шт.`
+                        : `В корзину · ${(product.price * quantity).toLocaleString('ru-RU')} ₽`
+                    }
+                </Button>
             </Box>
         </Box>
     );
